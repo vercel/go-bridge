@@ -49,6 +49,7 @@ type ResponseWriter struct {
 	http.ResponseWriter
 	statusCode int
 	headers    http.Header
+	committed  http.Header
 	body       *bytes.Buffer
 }
 
@@ -57,12 +58,18 @@ func (w *ResponseWriter) Header() http.Header {
 }
 
 func (w *ResponseWriter) Write(p []byte) (n int, err error) {
-	n, err = w.body.Write(p)
-	return
+	w.WriteHeader(http.StatusOK)
+	return w.body.Write(p)
 }
 
 func (w *ResponseWriter) WriteHeader(statusCode int) {
+	// The bridge can only return one response. Skip interim headers and
+	// snapshot the first final response, as a net/http server does.
+	if w.committed != nil || (statusCode >= 100 && statusCode < 200 && statusCode != http.StatusSwitchingProtocols) {
+		return
+	}
 	w.statusCode = statusCode
+	w.committed = w.headers.Clone()
 }
 
 var userHandler http.Handler
@@ -109,25 +116,19 @@ func Serve(handler http.Handler, req *Request) (res Response, err error) {
 
 	var bodyBuf bytes.Buffer
 	w := &ResponseWriter{
-		nil,
-		http.StatusOK,
-		make(http.Header),
-		&bodyBuf,
+		headers: make(http.Header),
+		body:    &bodyBuf,
 	}
 
 	handler.ServeHTTP(w, r)
 	defer r.Body.Close()
 
-	headers := make(map[string][]string)
-	for k, v := range w.headers {
-		for _, s := range v {
-			headers[k] = append(headers[k], s)
-		}
-	}
+	// A handler may return without writing a status or body.
+	w.WriteHeader(http.StatusOK)
 
 	res = Response{
 		StatusCode: w.statusCode,
-		Headers:    headers,
+		Headers:    w.committed,
 		Encoding:   "base64",
 		Body:       base64.StdEncoding.EncodeToString(bodyBuf.Bytes()),
 	}
