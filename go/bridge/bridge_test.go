@@ -105,3 +105,53 @@ func TestParseJsonIntoRequest(t *testing.T) {
 		t.Errorf("Unexpected header foo[1]: %s", req.Headers["foo"][1])
 	}
 }
+
+func TestServeCommitsResponse(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+		want   int
+	}{
+		{"explicit", http.StatusCreated, "created", http.StatusCreated},
+		{"implicit", 0, "ok", http.StatusOK},
+		{"headers only", http.StatusNoContent, "", http.StatusNoContent},
+		{"no write", 0, "", http.StatusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusEarlyHints)
+				h := w.Header()
+				h.Add("X-Value", "first")
+				h.Add("X-Value", "second")
+				if tt.status != 0 {
+					w.WriteHeader(tt.status)
+				}
+				if tt.body != "" {
+					w.Write([]byte(tt.body))
+				}
+				if tt.status != 0 || tt.body != "" {
+					h["X-Value"][0] = "changed"
+					h.Set("X-Late", "late")
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			})
+			res, err := Serve(handler, &Request{Method: "GET", Path: "/"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != tt.want {
+				t.Errorf("status = %d, want %d", res.StatusCode, tt.want)
+			}
+			if got := res.Headers["X-Value"]; len(got) != 2 || got[0] != "first" || got[1] != "second" {
+				t.Errorf("X-Value = %v, want [first second]", got)
+			}
+			if _, ok := res.Headers["X-Late"]; ok {
+				t.Error("response includes a header set after the first write")
+			}
+			if res.Body != base64.StdEncoding.EncodeToString([]byte(tt.body)) {
+				t.Errorf("unexpected encoded body %q", res.Body)
+			}
+		})
+	}
+}
